@@ -67,6 +67,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Python dependencies
+        run: |
+          set -euo pipefail
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet --disable-pip-version-check capstone
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
       - name: Fetch ldid + lipo (prebuilt iOS toolchain)
         run: |
           set -euo pipefail
