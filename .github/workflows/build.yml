@@ -1,0 +1,117 @@
+name: build-crack
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "上游版本号，留空=upstream/ 里最新的包"
+        required: false
+        default: ""
+      deb_url:
+        description: "自定义上游 deb 直链（可留空）"
+        required: false
+        default: ""
+      force:
+        description: "同版本也重新构建"
+        type: boolean
+        default: false
+  push:
+    paths:
+      - "licensegen/**"
+      - "scripts/**"
+      - ".github/workflows/build.yml"
+      - "Makefile"
+      - "upstream/**"
+  schedule:
+    - cron: "0 20 * * 0"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      skip: ${{ steps.pick.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_VERSION: ${{ github.event.inputs.version }}
+          IN_FORCE: ${{ github.event.inputs.force }}
+          IN_DEB_URL: ${{ github.event.inputs.deb_url }}
+        run: |
+          set -euo pipefail
+          if [ -n "${IN_DEB_URL}" ]; then
+            VERSION=direct
+          elif [ -n "${IN_VERSION}" ]; then
+            VERSION="${IN_VERSION}"
+          else
+            VERSION="$(python3 scripts/upstream_version.py)"
+          fi
+          SKIP=false
+          if [ "${IN_FORCE}" != "true" ] && [ "$VERSION" != "direct" ]; then
+            if gh release view "crack-v${VERSION}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              SKIP=true
+            fi
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "skip=${SKIP}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch ldid + lipo (prebuilt iOS toolchain)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/iostc"
+          curl -fsSL -o /tmp/tc.tar.xz \
+            https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz
+          tar -xJf /tmp/tc.tar.xz -C "$HOME/iostc"
+          "$HOME/iostc/linux/iphone/bin/ldid" -h 2>&1 | head -3 || true
+          echo "LDID=$HOME/iostc/linux/iphone/bin/ldid" >> "$GITHUB_ENV"
+          echo "LIPO=$HOME/iostc/linux/iphone/bin/lipo" >> "$GITHUB_ENV"
+
+      - name: Build deb
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DEB_URL: ${{ github.event.inputs.deb_url }}
+        run: |
+          set -euo pipefail
+          ARGS=(--licensegen licensegen/pdglicensegen.py --ldid "$LDID" --lipo "$LIPO" --out out)
+          if [ "$VERSION" != "direct" ]; then ARGS+=(--version "$VERSION"); fi
+          if [ -n "${DEB_URL}" ]; then ARGS+=(--deb-url "$DEB_URL"); fi
+          python3 scripts/build_package.py "${ARGS[@]}"
+
+      - name: Verify package
+        run: |
+          set -euo pipefail
+          DEB="$(ls out/PDGuardianCrack-*.deb | head -n1)"
+          python3 scripts/verify_deb.py "$DEB"
+          ls -l out
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDGuardianCrack-deb
+          path: out/*
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          DEB="$(ls out/PDGuardianCrack-*.deb | head -n1)"
+          VER="$(python3 -c "import sys,os;n=os.path.basename(sys.argv[1]);print(n.split('PDGuardianCrack-')[1].rsplit('-roothide',1)[0])" "$DEB")"
+          TAG="crack-v${VER}"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "PDGuardian Crack ${VER}" \
+              --notes "roothide/arm64e，自动构建，未安装。仅用于个人备份。"
+          gh release upload "$TAG" out/*.deb out/*.sha256 --clobber --repo "$GITHUB_REPOSITORY"
