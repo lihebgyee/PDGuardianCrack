@@ -38,12 +38,13 @@ def main():
     args = ap.parse_args()
 
     try:
-        ctx = ssl._create_unverified_context()
-        text = urllib.request.urlopen(
-            args.repo_url.rstrip("/") + "/Packages", context=ctx, timeout=30
-        ).read().decode("utf-8", "replace")
-    except Exception as exc:
+        text = fetch(args.repo_url.rstrip("/") + "/Packages").decode("utf-8", "replace")
+    except Exception as exc:  # noqa: BLE001
         fallback = local_latest(args.local_dir, args.package, args.arch)
+        if not fallback:
+            pinned = os.path.join(args.local_dir, "version.txt")
+            if os.path.isfile(pinned):
+                fallback = open(pinned, encoding="utf-8").read().strip() or None
         if fallback:
             print(fallback)
             return
